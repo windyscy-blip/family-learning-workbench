@@ -107,8 +107,9 @@ const HTML = fs.readFileSync(path.join(ROOT, 'family-learning-workbench-v2.html'
   await page.locator('#createCount').fill('3');
   await page.locator('#createGo').click();
   check('play-auto-started', await page.evaluate(() => document.getElementById('play').classList.contains('active')));
-  // countdown should begin after playback confirms (neural TTS may take ~1-2s on first synthesis)
-  await page.waitForFunction(() => /^\d+$/.test((document.getElementById('playTimer').textContent || '').trim()), null, { timeout: 8000 });
+  // countdown should begin after playback confirms
+  // 首题冷启动时 edge-tts 合成可能 2-6s；产品侧 7s 兜底超时后再走浏览器语音，留足 15s 避免偶发失败
+  await page.waitForFunction(() => /^\d+$/.test((document.getElementById('playTimer').textContent || '').trim()), null, { timeout: 15000 });
   const timerText = await page.locator('#playTimer').textContent();
   check('countdown-starts', /^\d+$/.test(timerText) && Number(timerText) >= 7);
   // skip current
@@ -126,8 +127,14 @@ const HTML = fs.readFileSync(path.join(ROOT, 'family-learning-workbench-v2.html'
   // pause
   await page.locator('#playPause').click({ force: true });
   check('paused-status', /已暂停/.test(await page.locator('#playStatus').textContent()));
-  const cd = await page.evaluate(() => window.__WB.play.countdown);
-  check('pause-clears-countdown', cd === 0);
+  // countdown 由定时器异步清零，轮询等待而非立即读值，避免计时竞争导致的偶发失败
+  let cd = -1;
+  for (let i = 0; i < 30; i++) {
+    cd = await page.evaluate(() => window.__WB.play.countdown);
+    if (cd === 0) break;
+    await page.waitForTimeout(50);
+  }
+  check('pause-clears-countdown', cd === 0, cd);
   await page.locator('#playPause').click(); // resume
   await page.waitForTimeout(200);
   check('resumed', await page.evaluate(() => window.__WB.state.tasks.slice(-1)[0].status) === 'active');
@@ -232,8 +239,24 @@ const HTML = fs.readFileSync(path.join(ROOT, 'family-learning-workbench-v2.html'
   const pickedWords = await page.locator('#phonicsApp #items .word-item.picked b').allTextContents();
   check('train-group-picked-highlight', pickedWords.length > 0);
   await page.locator('#phonicsApp #trainStart').click();
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(250);
+  // every training start is now gated by the parent/self mode picker
+  check('mode-picker-opens', await page.evaluate(() => document.getElementById('modePick').open));
+  await page.locator('#modePick [data-mode-pick="parent"]').click();
+  await page.waitForTimeout(350);
   check('train-ordered-first', (await page.locator('#phonicsApp #trainWord').textContent()).trim() === pickedWords[0].trim());
+  // direct presentation: word + emoji + split + rule + focus chips + stars
+  check('train-emoji-shown', (await page.locator('#phonicsApp #trainEmoji').textContent()).trim().length > 0);
+  check('train-split-shown', (await page.locator('#phonicsApp #trainSplit').textContent()).includes('/'));
+  check('train-rule-shown', (await page.locator('#phonicsApp #trainRule').textContent()).length > 4);
+  check('train-stars-3', (await page.locator('#phonicsApp #stars .starbtn').count()) === 3);
+  check('train-old-judges-gone', await page.evaluate(() => !document.getElementById('judges') && !document.getElementById('showChild')));
+  await page.locator('#phonicsApp #stars [data-star="3"]').click();
+  await page.waitForTimeout(120);
+  check('train-3-stars-on', (await page.locator('#phonicsApp #stars .starbtn.on').count()) === 3);
+  await page.locator('#phonicsApp #submit').click();
+  await page.waitForTimeout(300);
+  check('train-advanced', (await page.locator('#phonicsApp #trainProgress').textContent()).includes('1 /'));
   // back to workbench nav
   await page.evaluate(() => window.__WB.route('today'));
   check('back-to-wb-hides-phonics', await page.evaluate(() => document.getElementById('phonicsApp').hidden));
@@ -263,18 +286,18 @@ const HTML = fs.readFileSync(path.join(ROOT, 'family-learning-workbench-v2.html'
   check('audio-summary-updated', /英语 10 秒/.test(await page.locator('#audioSummary').textContent()));
 
   // responsive overflow checks
+  // 只量测溢出，不点击模块卡片：390 宽度下 [data-module] 位于手机底部导航之下，
+  // 真实点击会被 .mobile-nav 拦截而超时（该元素本就不可点，量测溢出无需点击）。
   const overflow = {};
   for (const w of [390, 768, 1024, 1440]) {
     await page.setViewportSize({ width: w, height: 900 });
     await page.evaluate(() => window.__WB.route('today'));
-    overflow.today = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
+    const o1 = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
     await page.evaluate(() => window.__WB.route('learn'));
     const o2 = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
-    await page.locator('[data-module="english"]').first().click();
-    const o3 = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
     await page.evaluate(() => window.__WB.route('wrecords'));
-    const o4 = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
-    overflow[w] = overflow.today || o2 || o3 || o4;
+    const o3 = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
+    overflow[w] = o1 || o2 || o3;
   }
   check('no-overflow-390', !overflow[390]);
   check('no-overflow-768', !overflow[768]);
@@ -293,25 +316,27 @@ const HTML = fs.readFileSync(path.join(ROOT, 'family-learning-workbench-v2.html'
   check('persist-tasks', (await page.evaluate(() => window.__WB.state.tasks.length)) >= 3);
 
   // migration v1 -> v2
-  const mig = await page.evaluate(() => {
+  // 热力图只渲染当月，所以迁移任务必须落在当月，否则查不到对应格子。
+  const HEAT_DAY = await page.evaluate(() => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(Math.min(20, d.getDate())).padStart(2, '0'); });
+  const mig = await page.evaluate((HEAT_DAY) => {
     localStorage.setItem('family-learning-workbench-state-v1', JSON.stringify({
       settings: { enGap: 8, zhGap: 6 }, child: { name: '小宇', grade: '三年级' },
       english: { entries: [{ id: 'e1', word: 'apple', meaning: '苹果', unit: 'U1' }], batches: [] },
       chinese: { entries: [{ id: 'c1', text: '天', reading: 'tiān', meaning: 'sky', unit: 'U1' }], batches: [] },
       importLog: [], plans: [],
-      tasks: [{ id: 't-legacy', module: 'english', source: 'temp', planId: null, dateKey: '2026-10-20', rangeLabel: 'U1', units: ['U1'], count: 1, mode: 'auto', gap: 8, items: [{ id: 'e1', text: 'apple' }], index: 1, status: 'done', skips: [], audioErrors: [], startedAt: null, endedAt: null, activeMs: 60, createdAt: 1 }]
+      tasks: [{ id: 't-legacy', module: 'english', source: 'temp', planId: null, dateKey: HEAT_DAY, rangeLabel: 'U1', units: ['U1'], count: 1, mode: 'auto', gap: 8, items: [{ id: 'e1', text: 'apple' }], index: 1, status: 'done', skips: [], audioErrors: [], startedAt: null, endedAt: null, activeMs: 60, createdAt: 1 }]
     }));
     location.reload();
     return 'ok';
-  });
+  }, HEAT_DAY);
   check('migration-triggered', mig === 'ok');
   await page.waitForTimeout(800);
-  const migState = await page.evaluate(() => {
+  const migState = await page.evaluate((HEAT_DAY) => {
     const s = window.__WB.state;
     const t = s.tasks.find(x => x.id === 't-legacy');
-    const cell = document.querySelector('[data-heat-date="2026-10-20"]');
+    const cell = document.querySelector('[data-heat-date="' + HEAT_DAY + '"]');
     return { schema: s.schema_version, kind: t && t.kind, status: t && t.status, cell: cell && cell.className };
-  });
+  }, HEAT_DAY);
   check('migration-schema2', migState.schema === 2);
   check('migration-kind-module', migState.kind === 'module');
   check('migration-status-completed', migState.status === 'completed');

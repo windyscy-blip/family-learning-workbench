@@ -114,9 +114,58 @@ js = js.replace(
     "document.querySelectorAll('[data-material]').forEach(box=>box.onchange=()=>{context.selected=box.checked?[...new Set([...context.selected,box.dataset.material])]:context.selected.filter(id=>id!==box.dataset.material);if(context.quantity>context.selected.length)context.quantity=context.selected.length;persistConfig();renderDetail()});document.querySelectorAll('[data-group-load]').forEach(b=>b.onclick=()=>loadGroup(+b.dataset.groupLoad));document.querySelectorAll('[data-group-rename]').forEach(b=>b.onclick=()=>renameGroup(+b.dataset.groupRename));document.querySelectorAll('[data-group-delete]').forEach(b=>b.onclick=()=>deleteGroup(+b.dataset.groupDelete));",
     "",
 )
+# Group picker. Word-family courses (every group named "-xx") get two rows:
+# vowel row first, then the families of the active vowel, so 28 families don't flood the toolbar.
+_GROUPS_JS = (
+    "document.getElementById('groups').innerHTML=(context.mode||'train')==='train'?"
+    "(function(){const pool=materials.filter(m=>m.course===c[0]);"
+    "const gl=[...new Set(pool.map(m=>m.primaryLessonId))];"
+    "const isFam=gl.length>0&&gl.every(g=>g.startsWith('-'));"
+    "const cnt=g=>pool.filter(m=>m.primaryLessonId===g).length;"
+    "const gids=g=>pool.filter(m=>m.primaryLessonId===g).map(m=>m.id);"
+    "const on=g=>{const ids=gids(g);return ids.length>0&&ids.every(id=>context.selected.includes(id))};"
+    "const btn=(g,label)=>{const n=cnt(g);return `<button type=\"button\" class=\"${on(g)?'pick-active':''}\" data-pick-group=\"${esc(g)}\" title=\"${esc(g)} · ${n} 个材料\">${esc(label)} <span class=\"pick-n\">${n}</span></button>`};"
+    "let h='';"
+    "if(isFam){"
+    "const vs=[...new Set(gl.map(g=>g[1]))];"
+    "h+='<div class=\"pick-row\"><span class=\"pick-label\">元音</span>'+vs.map(v=>{"
+    "const n=pool.filter(m=>m.primaryLessonId[1]===v).length;"
+    "const selFams=gl.filter(g=>g[1]===v&&on(g));"
+    "const dot=selFams.length?`<span class=\"pick-dot\" title=\"已选 ${selFams.length} 个词族：${selFams.map(esc).join(' ')}\">${selFams.length}</span>`:'';"
+    "return `<button type=\"button\" class=\"${context.pickVowel===v?'pick-active':''}\" data-pick-vowel=\"${esc(v)}\" title=\"短元音 ${esc(v)} · ${n} 个材料${selFams.length?' · 已选 '+selFams.map(esc).join(' '):''}\">${esc(v)} <span class=\"pick-n\">${n}</span>${dot}</button>`}).join('')+'</div>';"
+    "if(context.pickVowel){"
+    "const fams=gl.filter(g=>g[1]===context.pickVowel);"
+    "h+='<div class=\"pick-row\"><span class=\"pick-label\">词族</span>'+fams.map(g=>btn(g,g)).join('')+'</div>'}"
+    "}else{"
+    "h+='<div class=\"pick-row\"><span class=\"pick-label\">分组</span>'+gl.map(g=>btn(g,g.replace(/^(组合|连缀)\\s+/,''))).join('')+'</div>'}"
+    "const _allOn=pool.length>0&&context.selected.length===pool.length&&pool.every(m=>context.selected.includes(m.id));"
+    "const _noneOn=context.selected.length===0;"
+    "h+='<div class=\"pick-row\">'+`<button type=\"button\" class=\"${_allOn?'pick-active':''}\" data-pick-group=\"__all\">选全部</button>`"
+    "+`<button type=\"button\" class=\"${_noneOn?'pick-active':''}\" data-pick-group=\"__none\">清空重选</button>`+'</div>';"
+    "return h})():'';"
+    "document.querySelectorAll('[data-pick-vowel]').forEach(b=>b.onclick=()=>{"
+    "context.pickVowel=b.dataset.pickVowel;persistConfig();renderDetail();"
+    "notice(`已展开短元音 ${context.pickVowel} 的词族，可点选多个词族。`)});"
+    "document.querySelectorAll('[data-pick-group]').forEach(b=>b.onclick=()=>{"
+    "const g=b.dataset.pickGroup;const pool=materials.filter(m=>m.course===context.courseId);"
+    "const gids=x=>pool.filter(m=>m.primaryLessonId===x).map(m=>m.id);"
+    "let wasOn=false;let resetQty=false;let fromAll=false;"
+    "const _full=pool.length>0&&context.selected.length===pool.length;"
+    "if(g==='__all'){context.selected=pool.map(m=>m.id);resetQty=true}"
+    "else if(g==='__none'){context.selected=[];context.qtyTouched=false}"
+    "else{const ids=gids(g);fromAll=_full;"
+    "wasOn=!_full&&ids.length>0&&ids.every(id=>context.selected.includes(id));"
+    "context.selected=wasOn?context.selected.filter(id=>!ids.includes(id)):(fromAll?ids.slice():[...new Set([...context.selected,...ids])])}"
+    "const n=context.selected.length;const cap=n>0?n:pool.length;"
+    "if(resetQty||fromAll)context.qtyTouched=false;"
+    "context.quantity=(context.qtyTouched&&!resetQty&&!fromAll)?Math.max(1,Math.min(Math.max(1,cap),context.quantity||1)):Math.min(8,Math.max(1,cap));"
+    "context.pickTag=(n===pool.length&&pool.length)?'__all':(n?'__multi__':'__none');"
+    "persistConfig();renderDetail();"
+    "notice(g==='__none'?'已清空选择，请重新选择分组。':(g==='__all'?`已选择本课全部材料，共 ${n} 个，本轮 ${context.quantity} 题。`:(wasOn?`已取消「${g}」，当前共 ${n} 个材料。`:(fromAll?`已改为只练「${g}」，共 ${n} 个材料，本轮 ${context.quantity} 题。再点其他词族可继续加入。`:`已加入「${g}」，当前共 ${n} 个材料，本轮 ${context.quantity} 题。`))))});"
+)
 js = js.replace(
     "document.getElementById('groups').innerHTML=state.savedGroups.filter(g=>g.courseId===c[0]).map((g,i)=>`<span>${esc(g.name)} (${g.itemIds.length}) <button data-group-load=\"${i}\">加载</button><button data-group-rename=\"${i}\">改名</button><button data-group-delete=\"${i}\">删除</button></span>`).join('')+'<button id=\"saveGroup\">保存当前选择为常用组</button>';document.getElementById('saveGroup').onclick=saveGroup;",
-    "document.getElementById('groups').innerHTML=(context.mode||'train')==='train'?[...new Set(materials.filter(m=>m.course===c[0]).map(m=>m.primaryLessonId))].map(g=>`<button type=\"button\" class=\"${context.pickTag===g?'pick-active':''}\" data-pick-group=\"${esc(g)}\">选${esc(g)}</button>`).join('')+`<button type=\"button\" class=\"${context.pickTag==='__all'?'pick-active':''}\" data-pick-group=\"__all\">选全部</button><button type=\"button\" class=\"${context.pickTag==='__none'?'pick-active':''}\" data-pick-group=\"__none\">清空重选</button>`:'';document.querySelectorAll('[data-pick-group]').forEach(b=>b.onclick=()=>{const g=b.dataset.pickGroup;const pool=materials.filter(m=>m.course===context.courseId);context.selected=g==='__all'?pool.map(m=>m.id):(g==='__none'?[]:pool.filter(m=>m.primaryLessonId===g).map(m=>m.id));context.pickTag=g;context.quantity=Math.max(1,Math.min(context.quantity||8,context.selected.length||1));persistConfig();renderDetail();notice(g==='__none'?'已清空选择，请重新选择分组。':(g==='__all'?'已选择本课全部材料。':`已选择「${g}」，共 ${context.selected.length} 个材料，按顺序学习。`))});",
+    _GROUPS_JS,
 )
 # Drop bindings of removed controls.
 js = js.replace(
@@ -135,17 +184,17 @@ js = js.replace(
 # enterCourse: default to the whole course pool, always random draw.
 js = js.replace(
     "const courseItems=materials.filter(m=>m.course===id),defaults=id==='C02'?courseItems.filter(m=>m.tags.includes('基础')):courseItems;context={courseId:id,selected:defaults.map(m=>m.id),lesson:'all',search:'',sort:'order',randomIds:[],scrollY:0,quantity:Math.min(8,defaults.length),randomTrain:false};document.getElementById('search').value='';document.getElementById('sort').value='order';document.getElementById('quantity').value=context.quantity;persistConfig()}",
-    "const courseItems=materials.filter(m=>m.course===id);context={courseId:id,selected:courseItems.map(m=>m.id),lesson:'all',search:'',sort:'order',randomIds:[],scrollY:0,quantity:Math.min(8,courseItems.length),randomTrain:true,pickTag:'__all'};document.getElementById('quantity').value=context.quantity;persistConfig()}",
+    "const courseItems=materials.filter(m=>m.course===id);context={courseId:id,selected:courseItems.map(m=>m.id),lesson:'all',search:'',sort:'order',randomIds:[],scrollY:0,quantity:Math.min(8,Math.max(1,courseItems.length)),randomTrain:true,pickTag:'__all',pickVowel:null,qtyTouched:false};document.getElementById('quantity').value=context.quantity;persistConfig()}",
 )
 # Start button honors practice mode and draws a random subset from the course pool.
 js = js.replace(
     "document.getElementById('flashStart').onclick=()=>beginFlash(context.selected);document.getElementById('trainStart').onclick=()=>startSession(false);",
-    "document.getElementById('trainStart').onclick=()=>{const pm=document.getElementById('practiceMode');const isFlash=pm&&pm.value==='flash';if(isFlash){const pool=materials.filter(m=>m.course===context.courseId);if(!pool.length)return notice('本课暂无材料。',true);beginFlash(shuffle(pool).slice(0,Math.max(1,Math.min(context.quantity||8,pool.length))).map(m=>m.id));return}const pool=context.selected.map(byId).filter(Boolean);if(!pool.length)return notice('请先选择要学习的分组材料。',true);const n=Math.max(1,Math.min(context.quantity||8,pool.length));context.randomTrain=false;startSession(false,pool.slice(0,n).map(m=>m.id))};",
+    "document.getElementById('trainStart').onclick=()=>{const pm=document.getElementById('practiceMode');const isFlash=pm&&pm.value==='flash';if(isFlash){const pool=materials.filter(m=>m.course===context.courseId);if(!pool.length)return notice('本课暂无材料。',true);beginFlash(shuffle(pool).slice(0,Math.max(1,Math.min(context.quantity||8,pool.length))).map(m=>m.id));return}const pool=context.selected.map(byId).filter(Boolean);if(!pool.length)return notice('请先选择要学习的分组材料。',true);const n=Math.max(1,Math.min(context.quantity||8,pool.length));context.randomTrain=false;const ids=pool.slice(0,n).map(m=>m.id);window.__pendingTrainIds=ids;const dlg=document.getElementById('modePick');if(dlg&&typeof dlg.showModal==='function'){__syncModeBlock();dlg.showModal()}else{startSession(false,ids,'parent')}};document.querySelectorAll('[data-mode-pick]').forEach(b=>b.onclick=()=>{const dlg=document.getElementById('modePick');if(dlg&&dlg.open)dlg.close();const ids=window.__pendingTrainIds||[];window.__pendingTrainIds=null;if(!ids.length)return notice('请先选择要学习的分组材料。',true);__endStaleSession();const mode=b.dataset.modePick==='self'?'self':'parent';if(mode==='self'&&!SR_SUPPORTED)notice('当前浏览器不支持语音识别，自学模式将改为孩子自己点星级。',true);startSession(false,ids,mode)});document.getElementById('modeResume').onclick=()=>{const dlg=document.getElementById('modePick');if(dlg&&dlg.open)dlg.close();window.__pendingTrainIds=null;const st=state.sessions.find(s=>['active','paused'].includes(s.status));if(!st)return notice('没有未完成的训练。',true);session=st;session.status='active';undoPoint=session.undoPoint||null;persist();route('train')};document.getElementById('modeDiscard').onclick=()=>{__endStaleSession();__syncModeBlock();notice('上一轮已结束，请选择练习方式。')};function __endStaleSession(){const st=state.sessions.find(s=>['active','paused'].includes(s.status));if(!st)return false;if(session&&session.id===st.id)session=null;st.status='ended';st.endedAt=now();st.partial=true;st.snapshotComplete=true;state.lastResultId=st.id;lastResult=st;persist();return true}function __syncModeBlock(){const blk=document.getElementById('modeBlock');if(!blk)return;const st=state.sessions.find(s=>['active','paused'].includes(s.status));if(!st){blk.hidden=true;return}const done=Object.keys(st.attempts||{}).length;const total=(st.items||[]).length;const cname=(courses.find(c=>c[0]===st.courseId)||[])[1]||'上一轮';document.getElementById('modeBlockText').textContent='上一轮「'+cname+'」还没结束（已评 '+done+'/'+total+' 题）。想接着练就点继续上次训练；直接选下面的练习方式会先结束上一轮，已评的判定保留在历史里。';blk.hidden=false}",
 )
 # flash page: "用这组训练" draws randomly from the flash list.
 js = js.replace(
     "document.getElementById('flashToTrain').onclick=()=>{context.selected=flash.list.map(x=>x.id);context.quantity=Math.min(context.quantity||8,flash.list.length);startSession(false)}",
-    "document.getElementById('flashToTrain').onclick=()=>{const pool=flash.list.slice();const n=Math.max(1,Math.min(context.quantity||8,pool.length));context.randomTrain=false;startSession(false,pool.slice(0,n).map(m=>m.id))}",
+    "document.getElementById('flashToTrain').onclick=()=>{const pool=flash.list.slice();const n=Math.max(1,Math.min(context.quantity||8,pool.length));context.randomTrain=false;const ids=pool.slice(0,n).map(m=>m.id);window.__pendingTrainIds=ids;const dlg=document.getElementById('modePick');if(dlg&&typeof dlg.showModal==='function'){__syncModeBlock();dlg.showModal()}else{startSession(false,ids,'parent')}}",
 )
 # startSession: accept explicit ids as the draw pool (retry path unchanged).
 js = js.replace(
@@ -155,7 +204,7 @@ js = js.replace(
 # quantity change: clamp against pool size (selected == whole course now).
 js = js.replace(
     "document.getElementById('quantity').onchange=e=>{let n=Number(e.target.value);context.quantity=context.selected.length?Math.max(1,Math.min(context.selected.length,n||1)):0;persistConfig();renderDetail()};",
-    "document.getElementById('quantity').onchange=e=>{let n=Number(e.target.value);const cap=(context.mode||'train')==='train'?context.selected.length:materials.filter(m=>m.course===context.courseId).length;context.quantity=cap?Math.max(1,Math.min(cap,n||1)):0;persistConfig();renderDetail()};document.getElementById('practiceMode').onchange=e=>{context.mode=e.target.value==='flash'?'flash':'train';if(context.mode==='train'&&!context.selected.length){context.selected=materials.filter(m=>m.course===context.courseId).map(m=>m.id);context.pickTag='__all'}persistConfig();renderDetail()};",
+    "document.getElementById('quantity').onchange=e=>{let n=Number(e.target.value);const courseTotal=materials.filter(m=>m.course===context.courseId).length;const cap=(context.mode||'train')==='train'?context.selected.length:courseTotal;const hard=Math.max(1,cap||courseTotal||1);context.quantity=Math.max(1,Math.min(hard,Number.isFinite(n)&&n>=1?Math.floor(n):(context.quantity||1)));context.qtyTouched=true;persistConfig();renderDetail()};document.getElementById('practiceMode').onchange=e=>{context.mode=e.target.value==='flash'?'flash':'train';if(context.mode==='train'&&!context.selected.length){context.selected=materials.filter(m=>m.course===context.courseId).map(m=>m.id);context.pickTag='__all'}persistConfig();renderDetail()};",
 )
 # keep order for training draws and retries; shuffle only for flash review
 js = js.replace(
@@ -186,6 +235,11 @@ reps = [
     ("?h:'home')", "?h:'courses')"),
     # init(): home resume button no longer exists; last-session strip owns resume.
     ("if(active){session=active;document.getElementById('resume').disabled=false}if(active)active.status='paused';", "if(active)active.status='paused';"),
+    # init(): pickTag may now be __multi__ (several groups picked); keep it, and self-heal a broken quantity.
+    ("if(context.courseId&&context.pickTag&&context.pickTag!=='__all'&&context.pickTag!=='__none'&&!coursePool.some(m=>m.primaryLessonId===context.pickTag))context.pickTag=null;",
+     "if(context.courseId&&context.pickTag&&context.pickTag!=='__all'&&context.pickTag!=='__none'&&context.pickTag!=='__multi__'&&!coursePool.some(m=>m.primaryLessonId===context.pickTag))context.pickTag=null;"
+     "if(!Number.isFinite(context.quantity)||context.quantity<1){const _cap=context.selected.length||coursePool.length||1;context.quantity=Math.min(8,Math.max(1,_cap));context.qtyTouched=false}"
+     "if(typeof context.qtyTouched!=='boolean')context.qtyTouched=false;"),
     # Load-group handling via global delegation (home container removed).
     ("document.addEventListener('click',e=>{const b=e.target.closest('[data-go]');if(!b)return;",
      "document.addEventListener('click',e=>{const lg=e.target.closest('[data-load-group]');if(lg){const g=state.savedGroups[+lg.dataset.loadGroup];if(g){const valid=prepareGroupLoad(g);if(!valid)return;enterCourse(g.courseId);context.selected=valid;context.quantity=Math.min(Math.max(1,context.quantity||8),valid.length);persistConfig();route('detail')}return}const b0=e.target.closest('[data-go]');if(!b0)return;const b=b0;if(!b)return;"),
@@ -257,6 +311,21 @@ phonics_body = phonics_body.replace('<section id="records" class="view"><h1>历�
 phonics_body = phonics_body.replace('<section id="data" class="view"><h1>本机数据</h1>', '<section id="data" class="view"><div class="row between"><h1>本机数据</h1><button data-go="courses">返回课程</button></div>', 1)
 # Insert last-session strip at the top of the courses page, below its header row.
 _last_area = '<div id="lastSessionStrip" class="last-session-strip" hidden></div>'
+# 成品移除了拼读独立导航，导致「历史」只能从结果页进、「本机数据」完全无入口，
+# 用户无法备份/恢复拼读数据。在课程页 header 右侧补两个入口。
+_courses_actions = (
+    '<div class="row" style="gap:8px">'
+    '<button type="button" data-go="records">历史</button>'
+    '<button type="button" data-go="data">本机数据</button>'
+    '</div>'
+)
+_old_courses_head = '<h1>选择课程</h1><p class="muted">按已学内容自由选择。短元音课默认选择基础词，拓展材料可另外加入。</p></div></div>'
+assert _old_courses_head in phonics_body, 'courses header anchor missing'
+phonics_body = phonics_body.replace(
+    _old_courses_head,
+    '<h1>选择课程</h1><p class="muted">按已学内容自由选择。短元音课默认选择基础词，拓展材料可另外加入。</p></div>' + _courses_actions + '</div>',
+    1,
+)
 phonics_body = phonics_body.replace('<section id="courses" class="view">', '<section id="courses" class="view">' + _last_area, 1)
 # ---------- simplify phonics material selection: random draw only, no manual picking ----------
 # Toolbar: drop search / lesson filter / sort / reshuffle / bulk-select buttons.
@@ -283,6 +352,18 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 #phonicsApp[hidden],#workbenchShell[hidden]{display:none!important}
 #phonicsApp .word-item.picked{background:#edf5ee;border-color:#76a58c}
 #phonicsApp [data-pick-group].pick-active{background:#2f6e59;border-color:#2f6e59;color:#fff}
+#phonicsApp [data-pick-group]{padding:8px 12px;white-space:nowrap}
+#phonicsApp [data-pick-vowel]{padding:8px 14px;white-space:nowrap;min-width:52px}
+#phonicsApp #groups{display:flex;flex-direction:column;gap:8px;align-items:stretch}
+#phonicsApp .pick-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+#phonicsApp .pick-label{flex:0 0 auto;min-width:34px;color:var(--muted);font-size:12px;font-weight:700}
+#phonicsApp [data-pick-vowel].pick-active{background:#2f6e59;border-color:#2f6e59;color:#fff}
+#phonicsApp [data-pick-group].pick-active:hover:not(:disabled),#phonicsApp [data-pick-vowel].pick-active:hover:not(:disabled){background:#195746;border-color:#195746;color:#fff;box-shadow:none}
+#phonicsApp [data-pick-group].pick-active:hover:not(:disabled) .pick-n,#phonicsApp [data-pick-vowel].pick-active:hover:not(:disabled) .pick-n{background:rgba(255,255,255,.24);color:#fff}
+#phonicsApp [data-pick-group] .pick-n{display:inline-block;min-width:20px;margin-left:4px;padding:1px 6px;border-radius:999px;background:rgba(47,110,89,.14);color:#245344;font-size:12px;font-weight:800;line-height:18px;text-align:center}
+#phonicsApp [data-pick-group].pick-active .pick-n{background:rgba(255,255,255,.24);color:#fff}
+#phonicsApp [data-pick-vowel] .pick-dot{display:inline-block;min-width:18px;margin-left:4px;padding:1px 5px;border-radius:999px;background:#d65f36;color:#fff;font-size:11px;font-weight:800;line-height:16px;text-align:center}
+#phonicsApp [data-pick-vowel].pick-active .pick-dot{background:#fff;color:#2f6e59}
 .skip{position:fixed;top:-80px;left:16px;z-index:999;background:var(--ink);color:white;padding:12px}.skip:focus{top:12px}
 .shell{max-width:1360px;margin:auto;display:grid;grid-template-columns:220px minmax(0,1fr);gap:var(--space);padding:24px var(--space) 48px}
 .side{position:sticky;top:24px;height:calc(100dvh - 48px);display:flex;flex-direction:column;background:#eeeade;border:1px solid #dfdbcf;border-radius:28px;padding:20px}
@@ -689,7 +770,7 @@ function renderDayQuote(){
 function renderLearn(){
  var ph=phState();
  var phReview=0;
- try{if(ph&&typeof latestByItem==='function'){var m=latestByItem();phReview=Array.from(m.values()).filter(function(a){return a.judgement==='prompted'||a.judgement==='needs_help'}).length}}catch(e){}
+ try{if(ph&&typeof latestByItem==='function'){var m=latestByItem();phReview=Array.from(m.values()).filter(function(a){return a.judgement==='prompted'||a.judgement==='needs_help'||a.judgement==='star1'||a.judgement==='star2'}).length}}catch(e){}
  $('statPhonics').textContent='7 门课程 · '+(ph?ph.materials.length:107)+' 项材料 · 待复习 '+phReview;
  $('statEnglish').textContent=W.english.entries.length+' 个单词 · '+unitsOf('english').length+' 个单元';
  $('statChinese').textContent=W.chinese.entries.length+' 个字词 · '+unitsOf('chinese').length+' 个单元';
@@ -1351,7 +1432,7 @@ function renderRecords(filter){
        }).join('');
      }
      var review=0;
-     if(typeof latestByItem==='function'){var m=latestByItem();review=Array.from(m.values()).filter(function(a){return a.judgement==='prompted'||a.judgement==='needs_help'}).length}
+     if(typeof latestByItem==='function'){var m=latestByItem();review=Array.from(m.values()).filter(function(a){return a.judgement==='prompted'||a.judgement==='needs_help'||a.judgement==='star1'||a.judgement==='star2'}).length}
      if(review)phHtml+='<article class="record-item"><span>拼读待复习</span><div><b>'+review+' 个材料待复习</b><p>来自拼读训练的家长判定</p></div><button data-module="phonics">去重练</button></article>';
    }catch(e){}
    if(phHtml)html+=phHtml;
